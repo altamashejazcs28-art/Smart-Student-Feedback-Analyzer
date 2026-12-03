@@ -2,145 +2,182 @@
 import streamlit as st
 import pandas as pd
 import joblib
-import re
-import os
+import sqlite3
+from pathlib import Path
 from datetime import datetime
 
-# Page configuration
 st.set_page_config(
-    page_title="Smart Student Feedback Analyzer",
+    page_title="Student Feedback Analyzer",
     page_icon="🎓",
     layout="wide"
 )
 
-# Load trained model
+BASE_DIR = Path(__file__).parent
+
 @st.cache_resource
 def load_model():
-    model = joblib.load("sentiment_model.pkl")
-    vectorizer = joblib.load("tfidf_vectorizer.pkl")
+    model = joblib.load(BASE_DIR / "sentiment_model.pkl")
+    vectorizer = joblib.load(BASE_DIR / "tfidf_vectorizer.pkl")
     return model, vectorizer
 
 model, vectorizer = load_model()
 
-# Text preprocessing
-def preprocess_text(text):
-    text = text.lower()
-    text = re.sub(r'[^a-z\s]', '', text)
-    return text
+DB_PATH = BASE_DIR / "feedback_history.db"
 
-# Initialize history
-if "history" not in st.session_state:
-    st.session_state.history = []
+def initialize_database():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback TEXT,
+            sentiment TEXT,
+            confidence REAL,
+            created_at TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
 
-# Header
+def save_feedback(text, sentiment, confidence):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        """
+        INSERT INTO feedback
+        (feedback, sentiment, confidence, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (
+            text,
+            sentiment,
+            confidence,
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+    )
+    conn.commit()
+    conn.close()
+
+def get_history():
+    conn = sqlite3.connect(DB_PATH)
+    df = pd.read_sql_query(
+        "SELECT * FROM feedback ORDER BY id DESC",
+        conn
+    )
+    conn.close()
+    return df
+
+initialize_database()
+
 st.title("🎓 Smart Student Feedback Analyzer")
-st.markdown(
-    "### NLP-Based Student Feedback Sentiment Analysis System"
-)
 st.write(
-    "Analyze student feedback using Natural Language Processing "
-    "and Machine Learning."
+    "An NLP-based application that analyzes feedback "
+    "and identifies its sentiment."
 )
 
 st.divider()
 
-# Feedback input
 st.subheader("📝 Analyze Student Feedback")
 
 feedback = st.text_area(
-    "Enter student feedback:",
-    placeholder="Example: The teachers are excellent and supportive..."
+    "Enter feedback here:",
+    placeholder="Example: The teaching quality is excellent...",
+    height=130
 )
 
 if st.button("Analyze Feedback", type="primary"):
-
-    if feedback.strip():
-
-        cleaned = preprocess_text(feedback)
-
-        if not cleaned.strip():
-            st.warning("Please enter meaningful English text.")
-        else:
-            transformed = vectorizer.transform([cleaned])
-
-            prediction = model.predict(transformed)[0]
-
-            probabilities = model.predict_proba(transformed)[0]
-            confidence = max(probabilities) * 100
-
-            st.subheader("Analysis Result")
-
-            if prediction == "Positive":
-                st.success("😊 Positive Feedback")
-
-            elif prediction == "Negative":
-                st.error("😞 Negative Feedback")
-
-            else:
-                st.info("😐 Neutral Feedback")
-
-            st.metric(
-                "Model Confidence",
-                f"{confidence:.2f}%"
-            )
-
-            result = {
-                "Feedback": feedback,
-                "Sentiment": prediction,
-                "Confidence": round(confidence, 2),
-                "Date": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-
-            st.session_state.history.append(result)
-
+    if not feedback.strip():
+        st.warning("Please enter some feedback first.")
     else:
-        st.warning("Please enter feedback first.")
+        transformed = vectorizer.transform([feedback])
+        prediction = model.predict(transformed)[0]
+        probabilities = model.predict_proba(transformed)[0]
 
-# Dashboard
+        labels = {
+            0: "Negative",
+            1: "Neutral",
+            2: "Positive"
+        }
+
+        sentiment = labels[int(prediction)]
+        confidence = float(max(probabilities)) * 100
+
+        st.subheader("Analysis Result")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.metric("Predicted Sentiment", sentiment)
+
+        with col2:
+            st.metric("Model Confidence", f"{confidence:.2f}%")
+
+        if sentiment == "Positive":
+            st.success("This feedback expresses a positive sentiment.")
+        elif sentiment == "Negative":
+            st.error("This feedback expresses a negative sentiment.")
+        else:
+            st.info("This feedback expresses a neutral sentiment.")
+
+        st.write("Sentiment Probability")
+
+        probability_df = pd.DataFrame({
+            "Sentiment": ["Negative", "Neutral", "Positive"],
+            "Probability": probabilities
+        })
+
+        st.bar_chart(
+            probability_df.set_index("Sentiment")
+        )
+
+        save_feedback(feedback, sentiment, confidence)
+
+        st.success("Feedback analysis saved!")
+
 st.divider()
-st.subheader("📊 Feedback Analytics Dashboard")
 
-if st.session_state.history:
+st.subheader("📊 Feedback Analytics")
 
-    df = pd.DataFrame(st.session_state.history)
+history = get_history()
 
-    col1, col2, col3 = st.columns(3)
+if not history.empty:
+    total = len(history)
+    positive = (history["sentiment"] == "Positive").sum()
+    neutral = (history["sentiment"] == "Neutral").sum()
+    negative = (history["sentiment"] == "Negative").sum()
 
-    col1.metric("Total Feedback", len(df))
-    col2.metric(
-        "Positive",
-        int((df["Sentiment"] == "Positive").sum())
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Total Feedback", total)
+    c2.metric("Positive", int(positive))
+    c3.metric("Neutral", int(neutral))
+    c4.metric("Negative", int(negative))
+
+    st.write("Sentiment Distribution")
+
+    distribution = history["sentiment"].value_counts()
+    st.bar_chart(distribution)
+
+    st.subheader("📁 Feedback History")
+
+    st.dataframe(
+        history,
+        use_container_width=True
     )
-    col3.metric(
-        "Negative",
-        int((df["Sentiment"] == "Negative").sum())
-    )
 
-    st.write("### Sentiment Distribution")
-
-    counts = df["Sentiment"].value_counts()
-
-    st.bar_chart(counts)
-
-    st.write("### Feedback History")
-
-    st.dataframe(df, use_container_width=True)
-
-    csv = df.to_csv(index=False).encode("utf-8")
+    csv_data = history.to_csv(index=False).encode("utf-8")
 
     st.download_button(
-        "Download Feedback Report",
-        csv,
-        "student_feedback_report.csv",
-        "text/csv"
+        "Download Feedback History (CSV)",
+        data=csv_data,
+        file_name="feedback_history.csv",
+        mime="text/csv"
     )
 
 else:
-    st.info("Analyze feedback to view dashboard analytics.")
+    st.info("No feedback has been analyzed yet.")
 
 st.divider()
 
 st.caption(
-    "Smart Student Feedback Analyzer | "
-    "Developed using Python, NLP and Machine Learning"
+    "Developed as a B.Tech NLP project using TF-IDF "
+    "and Logistic Regression."
 )
